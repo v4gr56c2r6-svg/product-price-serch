@@ -9,16 +9,19 @@ const VIEW_TITLES = {
   dashboard: "ダッシュボード",
   entry: "日報入力",
   monthly: "日別・月別集計",
+  comparison: "月別比較",
   catalog: "商品・価格一覧"
 };
 const WEATHER_OPTIONS = ["晴れ", "くもり", "雨", "雪", "その他"];
 const CROWD_OPTIONS = ["すいている", "ふつう", "混雑", "非常に混雑"];
 let reports = [];
 let catalog = [];
+let budgets = {};
 let vaultKey = null;
 let vaultSalt = null;
 let vaultIterations = VAULT_ITERATIONS;
 let activeView = "dashboard";
+let comparisonYear = String(new Date().getFullYear());
 let toastTimer;
 
 const $ = (selector, root = document) => root.querySelector(selector);
@@ -81,7 +84,7 @@ async function persistVault() {
   if (!vaultKey || !vaultSalt) { showToast("ロック中のため保存できません。"); return false; }
   try {
     const iv = crypto.getRandomValues(new Uint8Array(12));
-    const plain = new TextEncoder().encode(JSON.stringify({ reports, products: catalog }));
+    const plain = new TextEncoder().encode(JSON.stringify({ reports, products: catalog, budgets }));
     const encrypted = await crypto.subtle.encrypt({ name: "AES-GCM", iv }, vaultKey, plain);
     const record = {
       version: 1,
@@ -110,7 +113,14 @@ async function decryptVaultRecord(record, password) {
   if (!data || !Array.isArray(data.reports) || !Array.isArray(data.products)) throw new Error("invalid-payload");
   const cleanReports = data.reports.filter((report) => report && typeof report.date === "string");
   const cleanProducts = data.products.filter((product) => product && typeof product.id === "string" && /^[a-zA-Z0-9_-]+$/.test(product.id) && typeof product.name === "string" && Number.isFinite(Number(product.price)) && Number(product.price) >= 0 && GROUP_ORDER.includes(product.group)).map((product) => ({ ...product, price: Math.round(Number(product.price)), kind: productKind(product.group) }));
-  return { key, salt, iterations: record.iterations, reports: cleanReports, catalog: cleanProducts };
+  const cleanBudgets = {};
+  if (data.budgets && typeof data.budgets === "object" && !Array.isArray(data.budgets)) {
+    Object.entries(data.budgets).forEach(([month, amount]) => {
+      const value = Number(amount);
+      if (/^\d{4}-(0[1-9]|1[0-2])$/.test(month) && Number.isSafeInteger(value) && value > 0) cleanBudgets[month] = value;
+    });
+  }
+  return { key, salt, iterations: record.iterations, reports: cleanReports, catalog: cleanProducts, budgets: cleanBudgets };
 }
 
 function productKind(group) {
@@ -334,6 +344,41 @@ function renderMonthly() {
     <section class="panel recent-panel"><div class="panel-header"><div><h2>日別日報</h2><p>${list.length}件の記録</p></div></div><div class="panel-body">${tableContent}</div></section>`;
 }
 
+function formatPercent(numerator, denominator) {
+  if (!Number.isFinite(numerator) || !Number.isFinite(denominator) || denominator <= 0) return "—";
+  return `${(numerator / denominator * 100).toLocaleString("ja-JP", { minimumFractionDigits: 1, maximumFractionDigits: 1 })}%`;
+}
+
+function comparisonMonthRow(year, monthNumber) {
+  const month = `${year}-${String(monthNumber).padStart(2, "0")}`;
+  const previousMonth = `${Number(year) - 1}-${month.slice(5)}`;
+  const currentReports = monthReports(month);
+  const previousReports = monthReports(previousMonth);
+  const sales = reportTotals(currentReports).sales;
+  const previousSales = reportTotals(previousReports).sales;
+  const budget = budgets[month];
+  const yoy = currentReports.length && previousReports.length ? formatPercent(sales, previousSales) : "—";
+  const budgetRatio = currentReports.length && budget ? formatPercent(sales, budget) : "—";
+  return `<tr>
+    <td class="strong">${monthNumber}月</td>
+    <td class="numeric strong">${currentReports.length ? yen(sales) : "—"}</td>
+    <td class="numeric">${previousReports.length ? yen(previousSales) : "—"}</td>
+    <td class="numeric percentage-cell">${yoy}</td>
+    <td><label class="budget-input-wrap"><span class="visually-hidden">${month}の月予算（円）</span><input class="budget-input" type="number" min="1" step="1" inputmode="numeric" placeholder="未設定" value="${budget ?? ""}" data-month-budget="${month}" aria-label="${month}の月予算（円）"></label></td>
+    <td class="numeric percentage-cell">${budgetRatio}</td>
+  </tr>`;
+}
+
+function renderComparison() {
+  const rows = Array.from({ length: 12 }, (_, index) => comparisonMonthRow(comparisonYear, index + 1)).join("");
+  return `${pageHeading("月別比較", "月ごとの売上を前年同月と予算に対して確認できます。", `<label class="comparison-year-label" for="comparison-year">対象年</label><input id="comparison-year" class="comparison-year-picker" type="number" min="1900" max="2200" step="1" inputmode="numeric" value="${escapeHTML(comparisonYear)}" aria-label="比較する年">`)}
+    <section class="panel"><div class="panel-header"><div><h2>${comparisonYear}年の月別売上</h2><p>前年比は前年同月に対する割合です（100%＝前年と同じ）。</p></div><span class="mini-badge">12か月</span></div>
+      <div class="panel-body"><div class="table-wrap"><table class="data-table comparison-table"><thead><tr><th>月</th><th class="numeric">売上</th><th class="numeric">前年同月</th><th class="numeric">前年比</th><th>月予算（円）</th><th class="numeric">予算比</th></tr></thead><tbody>${rows}</tbody></table></div>
+        <p class="table-scroll-hint comparison-hint">前年比＝当年売上 ÷ 前年同月売上 × 100。予算比＝当月売上 ÷ 月予算 × 100。日報未入力、前年同月の記録がない場合、または比較元が0円の場合は「—」と表示します。月予算は入力後に欄から移動すると暗号化して保存します。空欄にすると予算を解除します。</p>
+      </div>
+    </section>`;
+}
+
 function fieldMarkup(id, label, type = "text", options = {}) {
   const required = options.required ? "required" : "";
   const optional = options.optional ? ` <span class="optional">任意</span>` : "";
@@ -408,10 +453,10 @@ function renderCatalog() {
     </div><div class="product-form-actions"><button class="button button-primary button-compact" type="submit">＋ 商品を登録</button></div></form></section>
     <section class="catalog-grid">${productList}</section>
     <section class="data-tools">
-      <article class="tool-card"><h2>商品マスターと日報をバックアップ</h2><p>暗号化したJSONファイルを保存します。別の端末で読み込むときは、この保管庫のパスワードが必要です。</p><button class="button button-secondary" id="export-json">暗号化JSONを保存</button></article>
-      <article class="tool-card"><h2>暗号化バックアップを読み込む</h2><p>同じパスワードで作成したバックアップを取り込みます。同じ商品ID・営業日の記録は更新されます。</p><input class="file-input" id="import-file" type="file" accept="application/json,.json"><button class="button button-secondary" id="import-json">JSONを選択</button></article>
+      <article class="tool-card"><h2>商品・日報・月予算をバックアップ</h2><p>暗号化したJSONファイルを保存します。別の端末で読み込むときは、この保管庫のパスワードが必要です。</p><button class="button button-secondary" id="export-json">暗号化JSONを保存</button></article>
+      <article class="tool-card"><h2>暗号化バックアップを読み込む</h2><p>同じパスワードで作成したバックアップを取り込みます。同じ商品ID・営業日・対象月の記録は更新されます。</p><input class="file-input" id="import-file" type="file" accept="application/json,.json"><button class="button button-secondary" id="import-json">JSONを選択</button></article>
     </section>
-    <aside class="privacy-banner"><span class="shield" aria-hidden="true">▣</span><span><strong>データの保存先について</strong><br>商品マスターと日報はAES-GCMで暗号化してこのブラウザに保存し、パスワードは保存・送信しません。アプリを開いている間はデータが画面上で読める状態になるため、信頼できる端末で使い、離席時はロックしてください。CSVはクリックすると平文でダウンロードされます。バックアップとCSVは会社承認済みの保管先を使ってください。</span></aside>`;
+    <aside class="privacy-banner"><span class="shield" aria-hidden="true">▣</span><span><strong>データの保存先について</strong><br>商品マスター・日報・月予算はAES-GCMで暗号化してこのブラウザに保存し、パスワードは保存・送信しません。アプリを開いている間はデータが画面上で読める状態になるため、信頼できる端末で使い、離席時はロックしてください。CSVはクリックすると平文でダウンロードされます。バックアップとCSVは会社承認済みの保管先を使ってください。</span></aside>`;
 }
 
 function render() {
@@ -419,8 +464,10 @@ function render() {
     dashboard: renderDashboard,
     entry: renderEntry,
     monthly: renderMonthly,
+    comparison: renderComparison,
     catalog: renderCatalog
   };
+  $("#app-shell").dataset.view = activeView;
   $("#main-content").innerHTML = views[activeView]();
   if (activeView === "entry") initializeEntryForm();
   if (activeView === "monthly") {
@@ -433,6 +480,42 @@ function render() {
         control.setAttribute("aria-pressed", String(isActive));
       });
       $("#menu-product-chart").innerHTML = menuProductChart(productBreakdown(monthReports(activeMonth())), metric);
+    }));
+  }
+  if (activeView === "comparison") {
+    $("#comparison-year").addEventListener("change", (event) => {
+      const year = Number(event.currentTarget.value);
+      if (!Number.isSafeInteger(year) || year < 1900 || year > 2200) {
+        event.currentTarget.value = comparisonYear;
+        showToast("対象年は1900〜2200の整数で入力してください。");
+        return;
+      }
+      comparisonYear = String(year);
+      render();
+    });
+    $$('[data-month-budget]').forEach((input) => input.addEventListener("change", async () => {
+      const month = input.dataset.monthBudget;
+      const previousBudget = budgets[month];
+      const rawValue = input.value.trim();
+      if (rawValue === "") {
+        delete budgets[month];
+      } else {
+        const amount = Number(rawValue);
+        if (!Number.isSafeInteger(amount) || amount < 1) {
+          input.value = previousBudget ?? "";
+          showToast("月予算は1円以上の整数で入力してください。");
+          return;
+        }
+        budgets[month] = amount;
+      }
+      if (!await persistVault()) {
+        if (previousBudget === undefined) delete budgets[month];
+        else budgets[month] = previousBudget;
+        input.value = previousBudget ?? "";
+        return;
+      }
+      render();
+      showToast(rawValue ? "月予算を暗号化して保存しました。" : "月予算を解除しました。");
     }));
   }
   if (activeView === "catalog") initializeDataTools();
@@ -677,7 +760,7 @@ async function importJSON(event) {
     const password = window.prompt("このバックアップを作成したときのパスワードを入力してください。");
     if (password === null) return;
     const decoded = await decryptVaultRecord(payload.encrypted, password);
-    const ok = window.confirm(`${decoded.catalog.length}件の商品と${decoded.reports.length}件の日報を読み込みます。同じ商品ID・営業日の記録はバックアップの内容で置き換わります。続けますか？`);
+    const ok = window.confirm(`${decoded.catalog.length}件の商品、${decoded.reports.length}件の日報、${Object.keys(decoded.budgets).length}か月分の予算を読み込みます。同じ商品ID・営業日・対象月の記録はバックアップの内容で置き換わります。続けますか？`);
     if (!ok) return;
     const mergedProducts = new Map(catalog.map((product) => [product.id, product]));
     decoded.catalog.forEach((product) => mergedProducts.set(product.id, product));
@@ -685,9 +768,10 @@ async function importJSON(event) {
     const merged = new Map(reports.map((report) => [report.date, report]));
     decoded.reports.forEach((report) => merged.set(report.date, report));
     reports = [...merged.values()].sort((a, b) => a.date.localeCompare(b.date));
+    budgets = { ...budgets, ...decoded.budgets };
     if (!await persistVault()) return;
     render();
-    showToast(`${decoded.reports.length}件の日報と商品マスターを読み込みました。`);
+    showToast("日報・商品マスター・月予算を読み込みました。");
   } catch {
     showToast("バックアップを解除できませんでした。パスワードとファイルを確認してください。");
   } finally {
@@ -701,8 +785,8 @@ function setVaultMode(isUnlock) {
   $("#vault-password").autocomplete = isUnlock ? "current-password" : "new-password";
   $("#vault-heading").textContent = isUnlock ? "日報データを解除" : "日報データを暗号化して保存";
   $("#vault-description").textContent = isUnlock
-    ? "設定済みのパスワードを入力してください。商品マスターと日報は暗号化して保存されています。"
-    : "最初に12文字以上のパスワードを設定します。商品マスターと日報は暗号化してこのブラウザに保存します。";
+    ? "設定済みのパスワードを入力してください。商品マスター・日報・月予算は暗号化して保存されています。"
+    : "最初に12文字以上のパスワードを設定します。商品マスター・日報・月予算は暗号化してこのブラウザに保存します。";
   $("#vault-password-label").textContent = isUnlock ? "パスワード" : "新しいパスワード";
   $("#vault-submit").textContent = isUnlock ? "解除" : "パスワードを設定";
   $("#vault-status").textContent = "";
@@ -713,6 +797,7 @@ function setVaultMode(isUnlock) {
 function openVault(data, key, salt, iterations = VAULT_ITERATIONS) {
   reports = data.reports;
   catalog = data.catalog;
+  budgets = data.budgets || {};
   vaultKey = key;
   vaultSalt = salt;
   vaultIterations = iterations;
@@ -741,9 +826,10 @@ async function submitVaultForm(event) {
     if (password !== $("#vault-password-confirm").value) throw new Error("password-mismatch");
     const salt = crypto.getRandomValues(new Uint8Array(16));
     const key = await deriveVaultKey(password, salt);
-    const data = { reports: loadReports(), catalog: loadCatalog() };
+    const data = { reports: loadReports(), catalog: loadCatalog(), budgets: {} };
     reports = data.reports;
     catalog = data.catalog;
+    budgets = data.budgets;
     vaultKey = key;
     vaultSalt = salt;
     if (!await persistVault()) throw new Error("save-failed");
@@ -772,6 +858,7 @@ function lockVault() {
   vaultIterations = VAULT_ITERATIONS;
   reports = [];
   catalog = [];
+  budgets = {};
   $("#main-content").replaceChildren();
   $("#toast").textContent = "";
   $("#toast").classList.remove("is-visible");
