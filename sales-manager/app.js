@@ -260,7 +260,7 @@ function chartSVG(list, month) {
   const barWidth = Math.max(3, Math.min(14, step * .56));
   const yTicks = Array.from({ length: ticks + 1 }, (_, index) => maxValue * (ticks - index) / ticks);
   const grids = yTicks.map((value) => {
-    const y = top + (value / maxValue) * chartHeight;
+    const y = top + (1 - value / maxValue) * chartHeight;
     return `<line class="chart-grid" x1="${left}" y1="${y}" x2="${width - right}" y2="${y}"/><text class="chart-label" text-anchor="end" x="${left - 8}" y="${y + 3}">${value >= 1000 ? `${Math.round(value / 1000)}k` : Math.round(value)}</text>`;
   }).join("");
   const bars = values.map((item, index) => {
