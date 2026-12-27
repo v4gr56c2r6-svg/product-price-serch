@@ -21,6 +21,8 @@ let vaultKey = null;
 let vaultSalt = null;
 let vaultIterations = VAULT_ITERATIONS;
 let activeView = "dashboard";
+let entryDate = "";
+let entryDirty = false;
 let comparisonYear = String(new Date().getFullYear());
 let toastTimer;
 
@@ -35,6 +37,14 @@ function localDateISO(date = new Date()) {
 }
 
 function currentMonth() { return localDateISO().slice(0, 7); }
+
+function shiftReportDate(date, days) {
+  if (!/^\d{4}-\d{2}-\d{2}$/.test(date)) return localDateISO();
+  const shifted = new Date(`${date}T12:00:00`);
+  if (Number.isNaN(shifted.getTime())) return localDateISO();
+  shifted.setDate(shifted.getDate() + days);
+  return localDateISO(shifted);
+}
 
 function loadReports() {
   try {
@@ -195,11 +205,15 @@ function showToast(message) {
 }
 
 function setView(view) {
+  if (view === activeView) return true;
+  if (activeView === "entry" && entryDirty && !window.confirm("未保存の入力を破棄して画面を移動しますか？")) return false;
+  entryDirty = false;
   activeView = VIEW_TITLES[view] ? view : "dashboard";
   $$("[data-view]").forEach((button) => button.classList.toggle("is-active", button.dataset.view === activeView));
   $("#page-title").textContent = VIEW_TITLES[activeView];
   render();
   window.scrollTo({ top: 0, behavior: "smooth" });
+  return true;
 }
 
 function pageHeading(title, description, actions = "") {
@@ -208,6 +222,29 @@ function pageHeading(title, description, actions = "") {
 
 function metricCard(label, value, foot, icon, tone = "") {
   return `<article class="metric-card"><div class="metric-top"><span>${label}</span><span class="metric-icon ${tone}" aria-hidden="true">${icon}</span></div><div class="metric-value">${value}</div><div class="metric-foot">${foot}</div></article>`;
+}
+
+function monthlyRatios(month) {
+  const [year, monthNumber] = month.split("-");
+  const current = monthReports(month);
+  const previous = monthReports(`${Number(year) - 1}-${monthNumber}`);
+  const sales = reportTotals(current).sales;
+  const previousSales = reportTotals(previous).sales;
+  const budget = budgets[month];
+  return {
+    yoy: current.length && previous.length ? formatPercent(sales, previousSales) : "—",
+    budget: current.length && budget ? formatPercent(sales, budget) : "—",
+    yoyNote: !current.length ? "当月の日報がありません" : !previous.length || previousSales <= 0 ? "前年同月の売上が未登録です" : `前年同月 ${yen(previousSales)}`,
+    budgetNote: !budget ? "月別比較から予算を入力" : !current.length ? "当月の日報がありません" : `月予算 ${yen(budget)}`
+  };
+}
+
+function ratioCards(month) {
+  const ratios = monthlyRatios(month);
+  return `<section class="ratio-grid" aria-label="対象月の比較">
+    ${metricCard("前年比", ratios.yoy, ratios.yoyNote, "％")}
+    ${metricCard("予算比", ratios.budget, ratios.budgetNote, "％", "orange")}
+  </section>`;
 }
 
 function renderDashboard() {
@@ -224,6 +261,7 @@ function renderDashboard() {
   const recent = [...list].reverse().slice(0, 5);
   return `${pageHeading("おつかれさまです", `${monthLabel}の店舗状況を確認できます。`)}
     <section class="metric-grid">${metrics}</section>
+    ${ratioCards(month)}
     <section class="dashboard-grid">
       <article class="panel"><div class="panel-header"><div><h2>日別売上</h2><p>${monthLabel}の売上推移</p></div><span class="mini-badge">${totals.days}日記録</span></div><div class="panel-body chart-wrap">${chartSVG(list, month)}</div></article>
       <article class="panel"><div class="panel-header"><div><h2>月間サマリー</h2><p>記録済み日報から集計</p></div></div><div class="panel-body"><div class="summary-list">
@@ -332,6 +370,7 @@ function renderMonthly() {
   const productContent = breakdown.length ? `<div class="table-wrap"><table class="data-table"><thead><tr><th>商品</th><th class="numeric">販売数</th><th class="numeric">平均単価</th><th class="numeric">参考金額</th></tr></thead><tbody>${breakdown.map((item) => `<tr><td class="strong">${escapeHTML(item.name)}<span class="product-count"> · ${escapeHTML(item.group)}</span></td><td class="numeric">${numberText(item.quantity)}点</td><td class="numeric">${yen(item.quantity ? item.amount / item.quantity : 0)}</td><td class="numeric strong">${yen(item.amount)}</td></tr>`).join("")}</tbody></table></div><p class="table-scroll-hint">参考金額は日報時点の商品価格 × 販売数の合算です。レジ売上とは別集計です。</p>` : `<div class="empty-state"><div><strong>商品別の販売記録はありません</strong><p>日報入力で商品数を記録すると、ここに集計されます。</p></div></div>`;
   return `${pageHeading("日別・月別集計", `${monthLabel}の売上と営業記録を確認できます。`, `<button class="button button-secondary button-compact" id="export-csv">CSVを書き出す</button>`)}
     <section class="metric-grid">${metric}</section>
+    ${ratioCards(month)}
     <section class="panel"><div class="panel-header"><div><h2>月間売上推移</h2><p>売上を入力した営業日のみ表示</p></div><span class="mini-badge">${monthLabel}</span></div><div class="panel-body chart-wrap">${chartSVG(list, month)}</div></section>
     <section class="panel recent-panel"><div class="panel-header"><div><h2>メニュー別グラフ</h2><p>${monthLabel}のメニューごとの販売状況</p></div><span class="mini-badge">${breakdown.length}商品</span></div><div class="panel-body">
       <div class="menu-chart-toggle" role="group" aria-label="グラフ表示項目">
@@ -412,11 +451,19 @@ function renderProductInputs() {
 }
 
 function renderEntry() {
-  return `${pageHeading("日報入力", "営業日の記録を入力します。日付ごとに1件保存できます。", `<button class="button button-secondary button-compact" id="new-report">新しい日報</button>`)}
+  return `${pageHeading("日報入力", "営業日の記録を入力します。日付ごとに1件保存できます。", `<button class="button button-secondary button-compact" id="new-report">次の日を入力</button>`)}
     <form id="report-form" class="form-layout">
       <div class="form-stack">
         <section class="form-card"><div class="section-title"><div><h2>売上・営業情報</h2><p>売上額と客数はレジ集計を入力してください。</p></div></div><div class="field-grid">
-          ${fieldMarkup("report-date", "営業日", "date", { required: true })}
+          <div class="field full"><label for="report-date">営業日</label>
+            <input id="report-date" type="date" required>
+            <div class="date-shortcuts" role="group" aria-label="営業日の切り替え">
+              <button type="button" class="button button-secondary button-compact" data-date-shift="-1">← 前日</button>
+              <button type="button" class="button button-secondary button-compact" data-date-shift="1">翌日 →</button>
+              <button type="button" class="button button-secondary button-compact" id="date-today">今日</button>
+            </div>
+            <p class="date-help">保存後は翌日の入力に進みます。入力済みの日は保存内容を表示します。</p>
+          </div>
           ${fieldMarkup("report-sales", "売上", "number", { required: true, min: 0, step: 1, unit: "円", placeholder: "0" })}
           ${fieldMarkup("report-customers", "客数", "number", { required: true, min: 0, step: 1, unit: "人", placeholder: "0" })}
           ${fieldMarkup("report-weather", "天気", "select", { choices: WEATHER_OPTIONS })}
@@ -525,24 +572,34 @@ function render() {
 
 function initializeEntryForm() {
   const dateInput = $("#report-date");
-  dateInput.value = localDateISO();
-  dateInput.addEventListener("change", () => loadReportIntoForm(dateInput.value));
+  dateInput.value = entryDate || localDateISO();
+  dateInput.addEventListener("change", () => {
+    changeEntryDate(dateInput.value || entryDate || localDateISO());
+  });
+  $("#report-form").addEventListener("input", (event) => {
+    if (event.target !== dateInput) entryDirty = true;
+  });
+  $("#report-form").addEventListener("change", (event) => {
+    if (event.target !== dateInput) entryDirty = true;
+  });
+  $$('[data-date-shift]').forEach((button) => button.addEventListener("click", () => {
+    changeEntryDate(shiftReportDate(dateInput.value || localDateISO(), Number(button.dataset.dateShift)));
+  }));
+  $("#date-today").addEventListener("click", () => {
+    changeEntryDate(localDateISO());
+  });
   $("#report-sales").addEventListener("input", updateTicketPreview);
   $("#report-customers").addEventListener("input", updateTicketPreview);
   $$("[data-quantity]").forEach((input) => input.addEventListener("input", updateCategoryTotals));
   $("#report-form").addEventListener("submit", saveReportFromForm);
   $("#new-report").addEventListener("click", () => {
-    $("#report-form").reset();
-    dateInput.value = localDateISO();
-    clearQuantities();
-    setSaveButtonLabel();
-    updateTicketPreview();
-    updateCategoryTotals();
+    changeEntryDate(shiftReportDate(dateInput.value || localDateISO(), 1));
   });
   $("#clear-form").addEventListener("click", () => {
     const date = dateInput.value || localDateISO();
     $("#report-form").reset();
     dateInput.value = date;
+    entryDirty = true;
     clearQuantities();
     setSaveButtonLabel();
     updateTicketPreview();
@@ -551,9 +608,21 @@ function initializeEntryForm() {
   loadReportIntoForm(dateInput.value);
 }
 
+function changeEntryDate(date) {
+  if (date === entryDate) return;
+  if (date !== entryDate && entryDirty && !window.confirm("未保存の入力を破棄して日付を変更しますか？")) {
+    $("#report-date").value = entryDate || localDateISO();
+    return;
+  }
+  entryDate = date;
+  loadReportIntoForm(date);
+}
+
 function clearQuantities() { $$("[data-quantity]").forEach((input) => { input.value = "0"; }); }
 
 function loadReportIntoForm(date) {
+  entryDate = date;
+  entryDirty = false;
   const report = reports.find((item) => item.date === date);
   const form = $("#report-form");
   form.reset();
@@ -629,15 +698,20 @@ async function saveReportFromForm(event) {
     createdAt: oldReport?.createdAt || new Date().toISOString(),
     updatedAt: new Date().toISOString()
   };
+  const previousReports = reports;
   reports = reports.filter((item) => item.date !== date).concat(report).sort((a, b) => a.date.localeCompare(b.date));
-  if (!await persistVault()) return;
+  if (!await persistVault()) { reports = previousReports; return; }
   showToast(`${formatDate(date, { year: "numeric", month: "long", day: "numeric" })}の日報を保存しました。`);
-  setView("dashboard");
+  entryDate = shiftReportDate(date, 1);
+  loadReportIntoForm(entryDate);
+  $("#active-month").value = entryDate.slice(0, 7);
+  window.scrollTo({ top: 0, behavior: "smooth" });
 }
 
 function editReport(date) {
+  if (!setView("entry")) return;
+  entryDate = date;
   $("#active-month").value = date.slice(0, 7);
-  setView("entry");
   $("#report-date").value = date;
   loadReportIntoForm(date);
 }
@@ -859,6 +933,7 @@ function lockVault() {
   reports = [];
   catalog = [];
   budgets = {};
+  entryDate = "";
   $("#main-content").replaceChildren();
   $("#toast").textContent = "";
   $("#toast").classList.remove("is-visible");
@@ -880,7 +955,7 @@ function initialize() {
     $("#vault-submit").disabled = true;
   }
   $("#vault-form").addEventListener("submit", submitVaultForm);
-  $("#active-month").addEventListener("change", render);
+  $("#active-month").addEventListener("change", () => { if (activeView !== "entry") render(); });
   $$("[data-view]").forEach((button) => button.addEventListener("click", () => setView(button.dataset.view)));
   $("#lock-app").addEventListener("click", lockVault);
 }
