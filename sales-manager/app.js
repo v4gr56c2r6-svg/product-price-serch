@@ -15,6 +15,7 @@ const VIEW_TITLES = {
 };
 const WEATHER_OPTIONS = ["晴れ", "くもり", "雨", "雪", "その他"];
 const CROWD_OPTIONS = ["すいている", "ふつう", "混雑", "非常に混雑"];
+const WASTE_REASONS = ["期限切れ", "破損", "調理ミス", "その他"];
 let reports = [];
 let catalog = [];
 let budgets = {};
@@ -566,7 +567,13 @@ function renderEntry() {
         <section class="form-card"><div class="section-title"><div><h2>商品別販売数</h2><p>商品マスターの現在価格を参考表示しています。売上合計とは別に記録します。</p></div></div><div id="product-inputs">${renderProductInputs()}</div><div class="entry-totals"><div class="entry-total"><span>アイス合計</span><strong id="ice-total">0点</strong></div><div class="entry-total"><span>箱入り合計</span><strong id="box-total">0点</strong></div></div></section>
         <section class="form-card"><div class="section-title"><div><h2>品切れ・廃棄・特記事項</h2><p>必要な項目だけ記入できます。</p></div></div><div class="field-grid">
           ${fieldMarkup("report-soldout", "品切れ商品", "textarea", { optional: true, full: true, placeholder: "例：商品名・時間帯" })}
-          ${fieldMarkup("report-waste", "廃棄", "textarea", { optional: true, full: true, placeholder: "例：商品名・数量・理由など" })}
+          <div class="field"><label for="report-waste-reason">廃棄理由 <span class="optional">基本は期限切れ</span></label>
+            <select id="report-waste-reason">${WASTE_REASONS.map((reason) => `<option value="${reason}">${reason}</option>`).join("")}</select>
+          </div>
+          <div class="field full"><label for="report-waste">廃棄内容 <span class="optional">任意</span></label>
+            <textarea id="report-waste" placeholder="商品名・数量などを入力"></textarea>
+            <p class="date-help">廃棄がない日は空欄にしてください。内容を入力すると選択した理由を一緒に記録します。</p>
+          </div>
           ${fieldMarkup("report-notes", "特記事項", "textarea", { optional: true, full: true, placeholder: "申し送りや当日の気づき" })}
         </div></section>
       </div>
@@ -729,7 +736,10 @@ function loadReportIntoForm(date) {
     $("#report-temperature").value = report.temperature ?? "";
     $("#report-crowding").value = report.crowding || "";
     $("#report-soldout").value = report.soldOut || "";
-    $("#report-waste").value = report.waste || "";
+    const waste = String(report.waste || "");
+    const savedReason = WASTE_REASONS.find((reason) => waste.startsWith(`${reason}：`));
+    $("#report-waste-reason").value = savedReason || "期限切れ";
+    $("#report-waste").value = savedReason ? waste.slice(savedReason.length + 1) : waste;
     $("#report-notes").value = report.notes || "";
     Object.entries(report.items || {}).forEach(([id, item]) => {
       const input = $(`[data-quantity="${CSS.escape(id)}"]`);
@@ -778,6 +788,10 @@ async function saveReportFromForm(event) {
   const date = $("#report-date").value;
   if (!date) { showToast("営業日を入力してください。"); return; }
   const oldReport = reports.find((item) => item.date === date);
+  const wasteDetails = $("#report-waste").value.trim();
+  const wasteReason = $("#report-waste-reason").value || "期限切れ";
+  const oldWaste = String(oldReport?.waste || "");
+  const unchangedLegacyWaste = oldWaste && !WASTE_REASONS.some((reason) => oldWaste.startsWith(`${reason}：`)) && wasteReason === "期限切れ" && wasteDetails === oldWaste;
   const report = {
     date,
     sales: Math.max(0, Math.round(Number($("#report-sales").value) || 0)),
@@ -786,7 +800,7 @@ async function saveReportFromForm(event) {
     temperature: $("#report-temperature").value === "" ? "" : Number($("#report-temperature").value),
     crowding: $("#report-crowding").value,
     soldOut: $("#report-soldout").value.trim(),
-    waste: $("#report-waste").value.trim(),
+    waste: wasteDetails ? (unchangedLegacyWaste ? oldWaste : `${wasteReason}：${wasteDetails}`) : "",
     notes: $("#report-notes").value.trim(),
     items: quantitiesFromForm(),
     createdAt: oldReport?.createdAt || new Date().toISOString(),
