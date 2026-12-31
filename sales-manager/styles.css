@@ -101,6 +101,16 @@ button:focus-visible, input:focus-visible, select:focus-visible, textarea:focus-
 .panel-header h2 { margin: 0; font-size: 14px; }
 .panel-header p { margin: 4px 0 0; color: var(--muted); font-size: 10px; }
 .panel-body { padding: 17px 19px 18px; }
+.analysis-disclosure { margin-bottom: 16px; border-radius: 9px; background: var(--green-pale); color: var(--green-dark); padding: 12px 15px; font-size: 12px; line-height: 1.7; }
+.analysis-grid { display: grid; grid-template-columns: repeat(2, minmax(0, 1fr)); gap: 16px; }
+.analysis-card h2 { margin: 0; font-size: 14px; }
+.analysis-list { margin: 0; padding-left: 19px; color: var(--ink-soft); font-size: 13px; line-height: 1.75; }
+.analysis-list li + li { margin-top: 8px; }
+.analysis-rank { color: var(--green); font-weight: 750; }
+.analysis-note, .analysis-empty { color: var(--muted); font-size: 11px; line-height: 1.65; }
+.analysis-note { margin: 12px 0 0; }
+.analysis-empty { margin: 0; }
+.analysis-forecast { margin: 0; color: var(--ink-soft); font-size: 13px; line-height: 1.75; }
 .chart-wrap { min-height: 245px; }
 .chart-svg { display: block; width: 100%; height: 230px; overflow: visible; }
 .chart-grid { stroke: #e9ede8; stroke-width: 1; }
@@ -243,7 +253,7 @@ button:focus-visible, input:focus-visible, select:focus-visible, textarea:focus-
 @media (max-width: 760px) {
   .sidebar { position: fixed; inset: auto 0 0; width: 100%; height: 65px; padding: 5px 8px calc(5px + env(safe-area-inset-bottom)); border-top: 1px solid #303833; }
   .sidebar .brand, .sidebar .nav-label, .sidebar-bottom { display: none; }
-  .main-nav { height: 100%; grid-template-columns: repeat(5,minmax(0,1fr)); gap: 2px; }
+  .main-nav { height: 100%; grid-template-columns: repeat(6,minmax(0,1fr)); gap: 2px; }
   .nav-item { min-width: 0; min-height: 50px; flex-direction: column; justify-content: center; gap: 2px; border-radius: 8px; padding: 3px 2px; font-size: 9px; white-space: nowrap; }
   .nav-item.is-active { box-shadow: inset 0 3px var(--orange); }
   .nav-icon { width: auto; font-size: 16px; }
@@ -266,7 +276,7 @@ button:focus-visible, input:focus-visible, select:focus-visible, textarea:focus-
   .metric-card { min-height: 112px; padding: 13px; }
   .metric-value { font-size: 22px; }
   .metric-top { font-size: 10px; }
-  .dashboard-grid, .form-layout { grid-template-columns: 1fr; gap: 12px; }
+  .dashboard-grid, .form-layout, .analysis-grid { grid-template-columns: 1fr; gap: 12px; }
   .entry-sidebar { position: static; grid-row: 1; grid-template-columns: 1fr 1fr; align-items: stretch; }
   .entry-sidebar .hint-box { grid-column: 1/-1; }
   .ticket-card { padding: 13px; }

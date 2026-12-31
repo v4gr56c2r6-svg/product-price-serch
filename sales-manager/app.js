@@ -10,6 +10,7 @@ const VIEW_TITLES = {
   entry: "日報入力",
   monthly: "日別・月別集計",
   comparison: "月別比較",
+  analysis: "AI分析",
   catalog: "商品・価格一覧"
 };
 const WEATHER_OPTIONS = ["晴れ", "くもり", "雨", "雪", "その他"];
@@ -388,6 +389,98 @@ function formatPercent(numerator, denominator) {
   return `${(numerator / denominator * 100).toLocaleString("ja-JP", { minimumFractionDigits: 1, maximumFractionDigits: 1 })}%`;
 }
 
+function previousCalendarMonth(month) {
+  const [year, number] = month.split("-").map(Number);
+  const date = new Date(year, number - 2, 1, 12);
+  return localDateISO(date).slice(0, 7);
+}
+
+function nextCalendarMonth(month) {
+  const [year, number] = month.split("-").map(Number);
+  return localDateISO(new Date(year, number, 1, 12)).slice(0, 7);
+}
+
+function monthlyForecast(month) {
+  const lastComplete = month < currentMonth() ? month : previousCalendarMonth(currentMonth());
+  const months = [lastComplete, previousCalendarMonth(lastComplete), previousCalendarMonth(previousCalendarMonth(lastComplete))];
+  const history = months.map((key) => ({ key, list: monthReports(key) }));
+  if (month > currentMonth() || history.some((row) => row.list.length < 7)) {
+    return "予測には直近の終了済み3か月それぞれに7日以上の日報が必要です。";
+  }
+  const estimate = history.reduce((sum, row) => sum + reportTotals(row.list).sales, 0) / history.length;
+  const next = nextCalendarMonth(month);
+  return `${escapeHTML(next)} の参考予測は <strong>${yen(estimate)}</strong> です。${escapeHTML(months[2])}〜${escapeHTML(months[0])} の記録売上の平均を使用しています。`;
+}
+
+function analysisCard(title, content, detail = "") {
+  return `<article class="panel analysis-card"><div class="panel-header"><h2>${title}</h2></div><div class="panel-body">${content}${detail ? `<p class="analysis-note">${detail}</p>` : ""}</div></article>`;
+}
+
+function analysisList(items, empty) {
+  return items.length ? `<ul class="analysis-list">${items.map((item) => `<li>${item}</li>`).join("")}</ul>` : `<p class="analysis-empty">${empty}</p>`;
+}
+
+function renderAnalysis() {
+  const month = activeMonth();
+  const previousMonth = previousCalendarMonth(month);
+  const list = monthReports(month);
+  const previous = monthReports(previousMonth);
+  const totals = reportTotals(list);
+  const prior = reportTotals(previous);
+  const monthLabel = new Intl.DateTimeFormat("ja-JP", { year: "numeric", month: "long" }).format(new Date(`${month}-01T12:00:00`));
+  if (!list.length) return `${pageHeading("AI分析", `${monthLabel}の売上日報を振り返ります。`)}<section class="panel"><div class="empty-state"><div><strong>この月の日報がありません</strong><p>対象月を切り替えるか、日報を入力してください。</p><button class="button button-primary button-compact" data-view="entry">日報を入力</button></div></div></section>`;
+
+  const average = totals.sales / list.length;
+  const peak = [...list].sort((a, b) => Number(b.sales) - Number(a.sales))[0];
+  const insights = [`記録 ${numberText(list.length)}日、売上 ${yen(totals.sales)}。記録日あたりの平均は ${yen(average)} です。`, `売上が最も高い記録日は ${formatDate(peak.date)}（${yen(peak.sales)}）です。`];
+  if (previous.length && prior.sales > 0) {
+    insights.push(`前月の記録売上 ${yen(prior.sales)} に対して ${formatPercent(totals.sales, prior.sales)} です。記録日数は前月 ${previous.length}日、対象月 ${list.length}日です。`);
+  }
+  const ratios = monthlyRatios(month);
+  if (ratios.yoy !== "—") insights.push(`前年同月比は ${ratios.yoy} です。両月の記録日数も確認してください。`);
+  if (ratios.budget !== "—") insights.push(`月予算に対する進捗は ${ratios.budget} です。`);
+
+  const products = productBreakdown(list).sort((a, b) => b.quantity - a.quantity);
+  const productItems = products.slice(0, 5).map((item, index) => `<span class="analysis-rank">${index + 1}</span><strong>${escapeHTML(item.name)}</strong> · ${numberText(item.quantity)}点`);
+  const priorProducts = new Map(productBreakdown(previous).map((item) => [item.id, item]));
+  const productChanges = products.filter((item) => priorProducts.has(item.id)).map((item) => ({ ...item, difference: item.quantity - priorProducts.get(item.id).quantity }));
+  const changeItems = productChanges.filter((item) => item.difference !== 0).sort((a, b) => Math.abs(b.difference) - Math.abs(a.difference)).slice(0, 5)
+    .map((item) => `<strong>${escapeHTML(item.name)}</strong> · 前月比 ${item.difference > 0 ? "+" : ""}${numberText(item.difference)}点`);
+  const weather = WEATHER_OPTIONS.map((name) => {
+    const days = list.filter((report) => report.weather === name);
+    return { name, days: days.length, average: days.length ? reportTotals(days).sales / days.length : 0 };
+  }).filter((row) => row.days > 0).sort((a, b) => b.average - a.average);
+  const weatherItems = weather.map((row) => `<strong>${row.name}</strong> · ${row.days}日 · 平均 ${yen(row.average)}`);
+  const temperatureBands = [
+    { label: "15℃未満", matches: (value) => value < 15 },
+    { label: "15〜25℃未満", matches: (value) => value >= 15 && value < 25 },
+    { label: "25℃以上", matches: (value) => value >= 25 }
+  ];
+  const temperatureItems = temperatureBands.map((band) => {
+    const days = list.filter((report) => report.temperature !== "" && report.temperature != null && Number.isFinite(Number(report.temperature)) && band.matches(Number(report.temperature)));
+    return days.length ? `<strong>${band.label}</strong> · ${days.length}日 · 平均 ${yen(reportTotals(days).sales / days.length)}` : "";
+  }).filter(Boolean);
+  const soldOutDays = list.filter((report) => String(report.soldOut || "").trim()).length;
+  const wasteDays = list.filter((report) => String(report.waste || "").trim()).length;
+  const suggestions = [];
+  if (products.length) suggestions.push(`売れ筋の「${escapeHTML(products[0].name)}」は ${numberText(products[0].quantity)}点です。仕込み量と品切れ記録を照らし合わせてください。`);
+  if (soldOutDays) suggestions.push(`品切れの記載が ${soldOutDays}日あります。日報で商品と時間帯を確認し、仕込み量を検討してください。`);
+  if (wasteDays) suggestions.push(`廃棄の記載が ${wasteDays}日あります。数量と理由を見直し、仕込み量の調整に役立ててください。`);
+  if (weather.filter((row) => row.days >= 2).length >= 2) suggestions.push("天候別の平均売上に差がある場合は、曜日や記録日数も合わせて確認してください。");
+  if (!suggestions.length) suggestions.push("商品別販売数や品切れ・廃棄を記録すると、確認するポイントが増えます。");
+  return `${pageHeading("AI分析", `${monthLabel}の記録から傾向を自動集計します。`)}
+    <aside class="analysis-disclosure">この画面はブラウザー内の集計ルールで文章を作成します。生成AIへの送信は行いません。日報の入力状況によって結果が変わります。</aside>
+    <div class="analysis-grid">
+      ${analysisCard("売上の振り返り", analysisList(insights, "売上記録がありません。"), "前月・前年同月との比較は記録済みの売上を使用します。期間の長さや記録日数が違うと単純比較には注意が必要です。")}
+      ${analysisCard("売れ筋メニュー", analysisList(productItems, "商品別の販売数が記録されていません。"), "販売数の多い順に最大5商品を表示します。")}
+      ${analysisCard("メニューの前月との差", analysisList(changeItems, "両月に販売記録がある商品の変化は表示できません。"), "両月に販売数が記録された商品を、数量の差が大きい順に表示します。記録日数の違いに注意してください。")}
+      ${analysisCard("天候別の傾向", analysisList(weatherItems, "天気の記録がありません。"), weather.some((row) => row.days < 2) ? "1日だけの天候区分があります。傾向の判断には追加の記録が必要です。" : "記録日あたりの平均売上です。天候による売上変化を断定するものではありません。")}
+      ${analysisCard("気温別の傾向", analysisList(temperatureItems, "気温の記録がありません。"), "最高気温の範囲ごとの平均売上です。曜日や記録日数によっても差が生じます。")}
+      ${analysisCard("翌月の売上予測", `<p class="analysis-forecast">${monthlyForecast(month)}</p>`, "直近の終了済み3か月の売上を平均した簡易予測です。未入力日があると低くなり、営業日数や季節変動で実績とずれる場合があります。")}
+      ${analysisCard("改善のヒント", analysisList(suggestions, ""), "品切れ・廃棄は記載のある日数を集計しています。記載がない日を発生ゼロとは判断しません。")}
+    </div>`;
+}
+
 function comparisonMonthRow(year, monthNumber) {
   const month = `${year}-${String(monthNumber).padStart(2, "0")}`;
   const previousMonth = `${Number(year) - 1}-${month.slice(5)}`;
@@ -512,6 +605,7 @@ function render() {
     entry: renderEntry,
     monthly: renderMonthly,
     comparison: renderComparison,
+    analysis: renderAnalysis,
     catalog: renderCatalog
   };
   $("#app-shell").dataset.view = activeView;
